@@ -6,7 +6,7 @@ Lector de libros en voz alta para el móvil (app web instalable). Uso personal.
 - **Lectura**: resalta la frase que se lee, guarda por dónde vas, velocidad 0,8×–2×, controles en la pantalla de bloqueo.
 - **Voces naturales gratis**: voces neuronales de Microsoft (edge-tts), con velocidad, tono y un efecto opcional de "radio antigua" o "gramófono".
 - **Voces clonadas**: sube 10–30 s de audio o vídeo de una persona; el servidor lo recorta y limpia (pensado para grabaciones de hace un siglo) y genera la voz con Chatterbox multilingüe en Replicate (unos 0,006 $ por fragmento de 300 caracteres).
-- **Exportar a MP3** un rango de páginas.
+- **Exportar a MP3** un rango de páginas, o **descargar el texto limpio** para leerlo con tu voz propia en Kaggle (carpeta `kaggle/`).
 
 Todo (libros, voces, audio ya generado) se guarda en el propio móvil. El servidor no guarda nada.
 

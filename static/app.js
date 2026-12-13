@@ -657,6 +657,7 @@ $('#rMenuBtn').onclick = () => {
   openSheet(`<h2>${esc(state.book.title)}</h2>
     <button class="menu-item" data-a="goto">Ir a página…</button>
     <button class="menu-item" data-a="export">Exportar a MP3…</button>
+    <button class="menu-item" data-a="txt">Descargar texto limpio (.txt) para Kaggle</button>
     ${state.book.hasPdf ? '<button class="menu-item" data-a="ocr">Reconocer texto (OCR) de todas las páginas</button>' : ''}
     <div class="field" style="margin-top:12px"><label>Tamaño de letra <span class="val" id="fsv">${fs}</span></label>
       <input id="fs" type="range" min="14" max="26" value="${fs}"></div>
@@ -666,6 +667,15 @@ $('#rMenuBtn').onclick = () => {
       closeSheet(); if (p) gotoPage(p - 1);
     };
     $('[data-a=export]', el).onclick = exportDialog;
+    $('[data-a=txt]', el).onclick = () => {
+      const txt = state.book.pageParas.map(ps => ps.join('\n\n')).filter(Boolean).join('\n\n');
+      const name = state.book.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'libro';
+      const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
+      const file = new File([blob], name + '.txt', { type: 'text/plain' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) navigator.share({ files: [file], title: name }).catch(() => { });
+      else { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name + '.txt'; a.click(); }
+      closeSheet();
+    };
     const o = $('[data-a=ocr]', el); if (o) o.onclick = () => { closeSheet(); startOcr(true); };
     $('#fs', el).oninput = e => { $('#fsv').textContent = e.target.value; $('#rText').style.fontSize = e.target.value + 'px'; localStorage.setItem('lv_fs', e.target.value); };
     $('[data-a=delete]', el).onclick = () => { closeSheet(); bookMenu(state.book.id); };
