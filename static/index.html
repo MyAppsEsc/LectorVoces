@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1d1a16">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>LectorVoces</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Literata:opsz,wght@7..72,400;7..72,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<script src="/vendor/pdf.min.js"></script>
+</head>
+<body>
+
+<!-- Pantalla de acceso -->
+<section id="login" class="screen hidden">
+  <div class="login-box">
+    <h1 class="brand">Lector<span>Voces</span></h1>
+    <p class="muted">Introduce la contraseña de tu app.</p>
+    <input id="loginPass" type="password" placeholder="Contraseña" autocomplete="current-password">
+    <button id="loginBtn" class="btn primary wide">Entrar</button>
+    <p id="loginErr" class="err"></p>
+  </div>
+</section>
+
+<main id="app" class="hidden">
+  <!-- BIBLIOTECA -->
+  <section id="tab-library" class="tab active">
+    <header class="top"><h1 class="brand">Lector<span>Voces</span></h1></header>
+    <div class="actions-row">
+      <label class="btn primary">
+        <input id="pdfInput" type="file" accept="application/pdf,.pdf,.txt,text/plain" hidden>
+        + Añadir PDF
+      </label>
+      <button id="pasteBtn" class="btn">Pegar texto</button>
+    </div>
+    <div id="importStatus" class="status hidden"></div>
+    <ul id="bookList" class="book-list"></ul>
+    <p id="emptyLib" class="muted center">Aún no hay libros. Añade un PDF para empezar.</p>
+  </section>
+
+  <!-- LEER -->
+  <section id="tab-reader" class="tab">
+    <header class="top reader-top">
+      <div class="reader-title">
+        <h2 id="rTitle">Ningún libro abierto</h2>
+        <div id="rMeta" class="muted small"></div>
+      </div>
+      <button id="rMenuBtn" class="icon-btn" aria-label="Opciones">⋯</button>
+    </header>
+    <div id="ocrBanner" class="banner hidden"></div>
+    <article id="rText" class="reader-text"></article>
+    <div class="player">
+      <div class="progress-line"><div id="rProgress"></div></div>
+      <div class="player-row">
+        <select id="rVoice" class="voice-select" aria-label="Voz"></select>
+        <button id="rSpeed" class="chip">1.0×</button>
+      </div>
+      <div class="player-row controls">
+        <button id="rPrev" class="icon-btn" aria-label="Anterior">⏮</button>
+        <button id="rBack" class="icon-btn" aria-label="Atrás">↺</button>
+        <button id="rPlay" class="play-btn" aria-label="Reproducir">▶</button>
+        <button id="rFwd" class="icon-btn" aria-label="Adelante">↻</button>
+        <button id="rNext" class="icon-btn" aria-label="Siguiente página">⏭</button>
+      </div>
+      <div id="rStatus" class="muted small center"></div>
+    </div>
+  </section>
+
+  <!-- VOCES -->
+  <section id="tab-voices" class="tab">
+    <header class="top"><h1>Voces</h1></header>
+    <div class="actions-row">
+      <button id="newEdgeVoice" class="btn primary">+ Voz natural</button>
+      <button id="newCloneVoice" class="btn">+ Clonar voz</button>
+    </div>
+    <ul id="voiceList" class="voice-list"></ul>
+  </section>
+
+  <!-- AJUSTES -->
+  <section id="tab-settings" class="tab">
+    <header class="top"><h1>Ajustes</h1></header>
+    <div class="card">
+      <h3>Clonación de voz</h3>
+      <p id="cloneStatus" class="muted"></p>
+      <p class="muted small">Cada fragmento de hasta 300 caracteres cuesta unos 0,006 $ en Replicate. Un libro de 300 páginas son unos 12–15 $. El audio ya generado se guarda en este móvil y no se vuelve a pagar.</p>
+    </div>
+    <div class="card">
+      <h3>Lectura</h3>
+      <label class="row">Pausa entre fragmentos al exportar
+        <select id="setGap"><option value="0.2">Corta</option><option value="0.4" selected>Normal</option><option value="0.8">Larga</option></select>
+      </label>
+      <label class="row">Saltar notas a pie y números de página
+        <input id="setClean" type="checkbox" checked>
+      </label>
+    </div>
+    <div class="card">
+      <h3>Almacenamiento</h3>
+      <p id="storageInfo" class="muted small"></p>
+      <div class="actions-row">
+        <button id="clearCache" class="btn">Vaciar audio guardado</button>
+        <button id="exportVoices" class="btn">Copia de voces</button>
+        <label class="btn"><input id="importVoices" type="file" accept=".json" hidden>Restaurar voces</label>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Sesión</h3>
+      <button id="logout" class="btn">Cerrar sesión</button>
+    </div>
+    <p class="muted small center">LectorVoces · uso personal</p>
+  </section>
+
+  <nav class="tabbar">
+    <button data-tab="library" class="active"><span>📚</span>Biblioteca</button>
+    <button data-tab="reader"><span>📖</span>Leer</button>
+    <button data-tab="voices"><span>🎙</span>Voces</button>
+    <button data-tab="settings"><span>⚙</span>Ajustes</button>
+  </nav>
+</main>
+
+<!-- Hoja inferior genérica -->
+<div id="sheetBg" class="sheet-bg hidden"></div>
+<div id="sheet" class="sheet hidden"><div id="sheetBody"></div></div>
+
+<audio id="audio" preload="auto"></audio>
+<audio id="previewAudio"></audio>
+<script src="/app.js"></script>
+</body>
+</html>
