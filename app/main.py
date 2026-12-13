@@ -91,6 +91,18 @@ async def ping(x_app_password: str = Header(default="")):
     return {"ok": True, "auth": ok, "needsPassword": bool(APP_PASSWORD)}
 
 
+@app.get("/api/selftest")
+async def selftest():
+    """Comprueba que la voz gratuita responde (sin datos del usuario)."""
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "t.mp3"
+        try:
+            await edge_tts_to_file(TTSRequest(text="Prueba de voz."), out)
+            return {"edge": "ok", "bytes": out.stat().st_size, "cloning": bool(REPLICATE_API_TOKEN)}
+        except Exception as e:
+            return {"edge": "error", "detail": str(getattr(e, "detail", e)), "cloning": bool(REPLICATE_API_TOKEN)}
+
+
 @app.get("/api/voices", dependencies=[Depends(check_auth)])
 async def voices():
     if time.time() - _voice_cache["t"] > 86400 or not _voice_cache["voices"]:
