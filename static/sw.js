@@ -1,6 +1,6 @@
 // Service worker mínimo: permite instalar la app y abrirla sin red (la voz sí necesita red).
-const C = 'lv-shell-v1';
-const SHELL = ['/', '/app.js', '/style.css', '/manifest.webmanifest', '/icon-192.png'];
+const C = 'lv-shell-v2';
+const SHELL = ['/', '/normaliza.js', '/app.js', '/style.css', '/manifest.webmanifest', '/icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {

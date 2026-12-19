@@ -26,6 +26,8 @@ from pydantic import BaseModel
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 REPLICATE_API_TOKEN = os.environ.get("REPLICATE_API_TOKEN", "")
 REPLICATE_MODEL = os.environ.get("REPLICATE_MODEL", "resemble-ai/chatterbox-multilingual")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "")   # vacío = elegir solo un modelo Flash gratuito
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 app = FastAPI(title="LectorVoces")
@@ -82,7 +84,7 @@ _voice_cache: dict = {"t": 0, "voices": []}
 
 @app.get("/api/config", dependencies=[Depends(check_auth)])
 async def config():
-    return {"cloning": bool(REPLICATE_API_TOKEN), "model": REPLICATE_MODEL}
+    return {"cloning": bool(REPLICATE_API_TOKEN), "model": REPLICATE_MODEL, "fonetica": bool(GEMINI_API_KEY)}
 
 
 @app.get("/api/ping")
@@ -224,6 +226,103 @@ async def tts(req: TTSRequest):
             out = v
         data = out.read_bytes()
     return Response(content=data, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- palabras extranjeras → fonética (Gemini)
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+_gemini_model: dict = {"name": GEMINI_MODEL}
+
+PROMPT_FONETICA = """Eres un experto en fonética para audiolibros en español de España.
+En el texto de abajo, busca las palabras, nombres propios y expresiones que estén en OTRO idioma
+(inglés, francés, alemán, italiano, latín, catalán, euskera, gallego, portugués, ruso transcrito, etc.)
+y que un lector de voz español pronunciaría mal si las leyera tal como están escritas.
+
+Para cada una, escribe cómo se pronuncian usando la ortografía española, con tilde en la sílaba tónica,
+para que una voz sintética española las diga de forma natural. Ejemplos:
+Shakespeare → Chéikspir · Wall Street → Uol Estrit · Goethe → Gúete · Bordeaux → Bordó ·
+Churchill → Chérchil · Mussolini → Musolíni · Hitler → Jítler · Washington → Uóshinton ·
+Wehrmacht → Vérmajt · Luftwaffe → Luftváfe · sine qua non → síne kua non · Sant Jordi → San Yordi ·
+Gestapo → Guestápo · jazz → yas · whisky → güíski · Renault → Renó · Chamberlain → Chéimberlen
+
+NO incluyas: palabras españolas; nombres que en español se leen igual o casi igual (Roma, París, Londres,
+Alemania, Francia, Hugo, Napoleón, Marx); siglas (ONU, URSS); nombres ya castellanizados.
+Usa como clave el texto EXACTO tal como aparece (mismas mayúsculas y tildes).
+Responde SOLO con un objeto JSON {"original": "pronunciación", ...}. Si no hay ninguna, responde {}.
+
+TEXTO:
+"""
+
+
+async def _elegir_modelo_gemini(client: httpx.AsyncClient) -> str:
+    if _gemini_model["name"]:
+        return _gemini_model["name"]
+    r = await client.get(f"{GEMINI_URL}/models", params={"key": GEMINI_API_KEY, "pageSize": 200})
+    r.raise_for_status()
+    modelos = [m for m in r.json().get("models", [])
+               if "generateContent" in m.get("supportedGenerationMethods", [])]
+    nombres = [m["name"].split("/", 1)[-1] for m in modelos]
+    malos = ("image", "tts", "audio", "live", "embedding", "vision", "thinking", "exp", "learnlm", "gemma")
+    def puntos(n: str):
+        if any(b in n for b in malos):
+            return -1
+        p = 0
+        if "flash-lite" in n: p += 30
+        elif "flash" in n: p += 20
+        if "preview" in n: p -= 5
+        if "latest" in n: p += 2
+        # preferir versiones más nuevas
+        import re as _re
+        v = _re.findall(r"(\d+)\.(\d+)", n)
+        if v: p += int(v[0][0]) * 0.5 + int(v[0][1]) * 0.05
+        return p
+    candidatos = sorted([n for n in nombres if puntos(n) >= 0], key=puntos, reverse=True)
+    if not candidatos:
+        raise HTTPException(502, "No encuentro un modelo Gemini disponible para esta clave.")
+    _gemini_model["name"] = candidatos[0]
+    return candidatos[0]
+
+
+class FoneticaRequest(BaseModel):
+    texto: str
+
+
+@app.post("/api/fonetica", dependencies=[Depends(check_auth)])
+async def fonetica(req: FoneticaRequest):
+    if not GEMINI_API_KEY:
+        raise HTTPException(400, "Falta GEMINI_API_KEY en el servidor.")
+    texto = req.texto[:12000]
+    import json as _json
+    async with httpx.AsyncClient(timeout=120) as client:
+        modelo = await _elegir_modelo_gemini(client)
+        cuerpo = {
+            "contents": [{"role": "user", "parts": [{"text": PROMPT_FONETICA + texto}]}],
+            "generationConfig": {"temperature": 0.1, "responseMimeType": "application/json"},
+        }
+        ultimo = ""
+        for intento in range(4):
+            r = await client.post(f"{GEMINI_URL}/models/{modelo}:generateContent",
+                                  params={"key": GEMINI_API_KEY}, json=cuerpo)
+            if r.status_code == 429:             # límite por minuto del plan gratuito: esperar
+                await asyncio.sleep(15 * (intento + 1)); ultimo = "límite de uso de Gemini"; continue
+            if r.status_code == 404 and not GEMINI_MODEL:   # modelo retirado: elegir otro
+                _gemini_model["name"] = ""; modelo = await _elegir_modelo_gemini(client); continue
+            if r.status_code >= 400:
+                raise HTTPException(502, f"Gemini {r.status_code}: {r.text[:300]}")
+            try:
+                partes = r.json()["candidates"][0]["content"]["parts"]
+                bruto = "".join(p.get("text", "") for p in partes).strip()
+                bruto = bruto.strip("`").removeprefix("json").strip()
+                mapa = _json.loads(bruto) if bruto else {}
+            except Exception as e:
+                ultimo = f"respuesta no válida ({e})"; continue
+            if not isinstance(mapa, dict):
+                mapa = {}
+            # solo palabras que aparecen de verdad en el texto
+            limpio = {str(k).strip(): str(v).strip() for k, v in mapa.items()
+                      if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip()
+                      and k.strip() in texto and k.strip() != v.strip() and len(k) <= 60}
+            return {"mapa": limpio, "modelo": modelo}
+    raise HTTPException(502, f"Gemini no respondió bien: {ultimo}")
 
 
 # ---------------------------------------------------------------- preparar referencia

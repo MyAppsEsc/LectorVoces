@@ -91,6 +91,11 @@
       <p class="muted small">Cada fragmento de hasta 300 caracteres cuesta unos 0,006 $ en Replicate. Un libro de 300 páginas son unos 12–15 $. El audio ya generado se guarda en este móvil y no se vuelve a pagar.</p>
     </div>
     <div class="card">
+      <h3>Palabras en otros idiomas</h3>
+      <p id="fonStatus" class="muted"></p>
+      <p class="muted small">Al añadir un libro, la app busca las palabras extranjeras (nombres, expresiones en inglés, francés, latín…) y las lee en fonética española. Se revisan en cada libro: ⋯ → Palabras extranjeras.</p>
+    </div>
+    <div class="card">
       <h3>Lectura</h3>
       <label class="row">Pausa entre fragmentos al exportar
         <select id="setGap"><option value="0.2">Corta</option><option value="0.4" selected>Normal</option><option value="0.8">Larga</option></select>
@@ -129,6 +134,7 @@
 
 <audio id="audio" preload="auto"></audio>
 <audio id="previewAudio"></audio>
+<script src="/normaliza.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

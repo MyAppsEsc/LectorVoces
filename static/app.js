@@ -60,7 +60,7 @@ async function api(path, opts = {}) {
 }
 
 /* ------------------------------------------------------------ Texto */
-const ABBR = /\b(Sr|Sra|Srta|Sres|D|Dª|Dña|Dr|Dra|Ud|Uds|Vd|Vds|pág|págs|cap|núm|art|etc|vol|S\.M|SS\.MM|EE\.UU|ed|Excmo|Ilmo|Mons|Gral|St|p|pp|cf|vid|fol)\.$/i;
+const ABBR = /\b(Sr|Sra|Srta|Sres|D|Dª|Dña|Dr|Dra|Ud|Uds|Vd|Vds|pág|págs|cap|núm|art|etc|vol|S\.M|SS\.MM|EE\.UU|ed|Excmo|Excma|Ilmo|Ilma|Mons|Gral|Cnel|Tte|Sgto|Cmte|Sto|Sta|Fr|Avda|aprox|Cía|ej|vs|St|p|pp|cf|vid|fol|n|a\. ?C|d\. ?C)\.$/i;
 
 function splitSentences(par) {
   const out = [];
@@ -72,7 +72,7 @@ function splitSentences(par) {
     const trimmed = buf.trim();
     const next = par.slice(pos).trimStart();
     if (ABBR.test(trimmed) || /\b[A-ZÁÉÍÓÚ]\.$/.test(trimmed) && trimmed.length < 6) continue;
-    if (next && /^[a-záéíóúñ0-9,;]/.test(next)) continue;
+    if (next && /^[a-záéíóúñ0-9,;ºª°)]/.test(next)) continue;
     if (trimmed) out.push(trimmed);
     buf = '';
   }
@@ -97,28 +97,101 @@ function splitSentences(par) {
   return res;
 }
 
+/* Junta líneas en párrafos. lines: [{t, para, title}] → párrafos.
+   Los títulos van en párrafo propio y terminan siempre en punto. */
 function joinLines(lines) {
-  // lines: [{t, para}] -> párrafos
   const paras = [];
-  let cur = '';
-  for (const { t, para } of lines) {
-    if (para && cur) { paras.push(cur.trim()); cur = ''; }
+  let cur = '', curTitle = false;
+  const cerrar = () => {
+    let p = cur.replace(/\s+/g, ' ').replace(/ ([,.;:!?»)])/g, '$1').trim();
+    if (p && curTitle && !/[.!?:;…]["»”)]*$/.test(p)) p += '.';
+    if (p) paras.push(p);
+    cur = '';
+  };
+  for (const { t, para, title } of lines) {
+    if (cur && (para || !!title !== curTitle)) cerrar();
+    if (!cur) curTitle = !!title;
     if (/[A-Za-zÁÉÍÓÚáéíóúñÑ]-$/.test(cur) && /^[a-záéíóúñ]/.test(t)) cur = cur.slice(0, -1) + t;
+    else if (cur && title && curTitle && !/[.!?:;…,]["»”)]*$/.test(cur) && /^[\p{Lu}\d¿¡«"]/u.test(t)) cur += '. ' + t;   // dos líneas de título
     else cur += (cur ? ' ' : '') + t;
   }
-  if (cur.trim()) paras.push(cur.trim());
-  return paras.map(p => p.replace(/\s+/g, ' ').replace(/ ([,.;:!?»)])/g, '$1'));
+  cerrar();
+  return paras;
 }
 
-function textToParas(raw) {
+/* ---------- reconocer lo que no se debe leer ---------- */
+// línea de índice: "Capítulo 3 ........ 45", "Introducción 7", "Azaña, Manuel, 23, 45-47"
+const RE_LINEA_INDICE = /(\.\s?){3,}\s*\d{1,4}\s*$|…+\s*\d{1,4}\s*$|_{3,}\s*\d{1,4}\s*$|\S\s{2,}\d{1,4}\s*$|,\s*\d{1,4}(\s*[-–]\s*\d{1,4})?(\s*,\s*\d{1,4}(\s*[-–]\s*\d{1,4})?)*\.?\s*$/;
+const RE_FIN_NUMERO = /\s(\d{1,4}|[ivxlc]{1,6})\s*$/i;
+const RE_TITULO_INDICE = /^(índice|indice|sumario|contenidos?|tabla de contenidos?|índice general|índice onomástico|índice analítico|índice de (nombres|ilustraciones|figuras|fotografías|láminas|mapas)|lista de (ilustraciones|figuras))\.?$/i;
+const RE_PIE_FOTO = /^(\(?\s*)(fot(o|os|ografía)|fig(ura)?s?\.?|imagen|ilustraci[oó]n|l[aá]mina|grabado|retrato|mapa|plano|gr[aá]fico|cuadro|tabla|esquema|dibujo|cartel|portada)\s*(n[º.]?\s*)?[\dIVXL]*\s*[.:\-—–)]/i;
+const RE_CREDITO = /^(\(?\s*)(©|foto(grafía)?\s*:|fuente\s*:|archivo\s*:|cortesía\s|colecci[oó]n\s|imagen\s*:|cr[eé]dito)/i;
+const RE_TITULO_CAP = /^(cap[ií]tulo|parte|libro|tomo|pr[oó]logo|ep[ií]logo|introducci[oó]n|presentaci[oó]n|pre[aá]mbulo|ap[eé]ndice|anexo|conclusi[oó]n(es)?|nota (del|de la) (autor|autora|editor|editora|traductor)|agradecimientos|dedicatoria|bibliograf[ií]a)\b/i;
+const esMayusculas = s => { const l = s.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, ''); return l.length >= 3 && l === l.toUpperCase(); };
+
+function paginaEsIndice(textos) {
+  const L = textos.filter(t => t.trim().length > 1);
+  if (L.length < 4) return false;
+  const conNum = L.filter(t => RE_LINEA_INDICE.test(t) || (RE_FIN_NUMERO.test(t) && t.length < 90)).length;
+  return conNum >= 4 && conNum / L.length >= 0.5;
+}
+
+/* Texto plano (TXT pegado, OCR) → párrafos */
+function textToParas(raw, clean = true) {
   const blocks = raw.replace(/\r/g, '').split(/\n\s*\n/);
   const paras = [];
+  let enIndice = false;
   for (const b of blocks) {
-    const lines = b.split('\n').map(l => l.trim()).filter(Boolean)
-      .filter(l => !/^([0-9]{1,4}|[ivxlcdm]{1,7})$/i.test(l));
-    paras.push(...joinLines(lines.map((t, i) => ({ t, para: i === 0 }))));
+    let lines = b.split('\n').map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
+      .filter(l => !/^([0-9]{1,4}|[ivxlcdm]{1,7}|- ?[0-9]+ ?-)$/i.test(l));
+    if (!lines.length) continue;
+    if (clean) {
+      if (lines.length === 1 && RE_TITULO_INDICE.test(lines[0])) { enIndice = true; continue; }
+      if (paginaEsIndice(lines) || (enIndice && lines.every(l => RE_LINEA_INDICE.test(l) || RE_FIN_NUMERO.test(l)))) continue;
+      enIndice = false;
+      lines = lines.filter(l => !RE_LINEA_INDICE.test(l) || l.length > 140);
+      if (!lines.length) continue;
+      const bloque = lines.join(' ');
+      if ((RE_PIE_FOTO.test(bloque) || RE_CREDITO.test(bloque)) && bloque.length < 400) continue;
+    }
+    // un bloque de una línea corta sin punto final es un título
+    const title = lines.length <= 2 && lines.join(' ').length < 90 && !/[.,;:!?…]["»”)]*$/.test(lines[lines.length - 1]) &&
+      /^[\p{Lu}\d¿¡«"]/u.test(lines[0]);
+    paras.push(...joinLines(lines.map((t, i) => ({ t, para: i === 0, title }))));
   }
   return paras.filter(p => p.length > 1);
+}
+
+/* ---------- lectura del PDF: líneas con posición, tamaño y rectángulos de imágenes ---------- */
+function mulM(A, B) {
+  return [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3],
+  A[1] * B[2] + A[3] * B[3], A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+}
+async function imagenesDePagina(page) {
+  const out = [];
+  try {
+    const O = pdfjsLib.OPS;
+    const PINTA = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintImageMaskXObject,
+      O.paintImageXObjectRepeat, O.paintJpegXObject, O.paintInlineImageXObjectGroup, O.paintImageMaskXObjectGroup].filter(x => x !== undefined));
+    const ops = await page.getOperatorList();
+    let ctm = [1, 0, 0, 1, 0, 0];
+    const pila = [];
+    for (let i = 0; i < ops.fnArray.length; i++) {
+      const fn = ops.fnArray[i], a = ops.argsArray[i];
+      if (fn === O.save) pila.push(ctm);
+      else if (fn === O.restore) ctm = pila.pop() || [1, 0, 0, 1, 0, 0];
+      else if (fn === O.transform) ctm = mulM(ctm, a);
+      else if (fn === O.paintFormXObjectBegin) { pila.push(ctm); if (a && a[0] && a[0].length === 6) ctm = mulM(ctm, a[0]); }
+      else if (fn === O.paintFormXObjectEnd) ctm = pila.pop() || [1, 0, 0, 1, 0, 0];
+      else if (PINTA.has(fn)) {
+        const pts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => [ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]]);
+        const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+        const r = { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys) };
+        if (r.x1 - r.x0 > 40 && r.y1 - r.y0 > 40) out.push(r);
+      }
+    }
+  } catch (e) { /* si falla, seguimos sin imágenes */ }
+  return out;
 }
 
 async function pdfToPages(data, onProgress) {
@@ -126,6 +199,7 @@ async function pdfToPages(data, onProgress) {
   const pages = [];
   for (let n = 1; n <= pdf.numPages; n++) {
     const page = await pdf.getPage(n);
+    const vp = page.getViewport({ scale: 1 });
     const tc = await page.getTextContent();
     const lines = [];
     let line = null;
@@ -136,46 +210,100 @@ async function pdfToPages(data, onProgress) {
       const h = Math.abs(it.transform[3]) || it.height || 10;
       if (!line || Math.abs(line.y - y) > h * 0.5) {
         if (line && line.t.trim()) lines.push(line);
-        line = { t: '', y, x, h };
+        line = { t: '', y, x, x1: x, h };
       }
       line.t += it.str;
+      line.x1 = Math.max(line.x1, x + (it.width || 0));
+      line.h = Math.max(line.h, h);
       if (it.hasEOL) { if (line.t.trim()) lines.push(line); line = null; }
     }
     if (line && line.t.trim()) lines.push(line);
     lines.forEach(l => l.t = l.t.replace(/\s+/g, ' ').trim());
-    pages.push(lines);
+    const imgs = await imagenesDePagina(page);
+    pages.push({ lines, imgs, w: vp.width, hgt: vp.height });
     page.cleanup();
     onProgress && onProgress(n, pdf.numPages);
   }
   return { pages, numPages: pdf.numPages };
 }
 
+/* ---------- limpieza: cabeceras, números de página, notas, índices, pies de foto, títulos ---------- */
 function cleanPdfPages(pages, clean) {
-  // detectar cabeceras/pies repetidos
+  pages = pages.map(p => Array.isArray(p) ? { lines: p, imgs: [], w: 600, hgt: 800 } : p);
   const norm = s => s.toLowerCase().replace(/[0-9ivxlcdm]+/gi, '#').replace(/\s+/g, ' ').trim();
   const count = {};
-  for (const ls of pages) {
+  for (const { lines: ls } of pages) {
     const cand = [ls[0], ls[1], ls[ls.length - 1], ls[ls.length - 2]].filter(Boolean);
     for (const k of new Set(cand.map(l => norm(l.t)))) count[k] = (count[k] || 0) + 1;
   }
   const thr = Math.max(3, pages.length * 0.25);
+  // tamaño de letra del cuerpo del libro (ponderado por caracteres)
+  const hist = {};
+  for (const { lines } of pages) for (const l of lines) { const k = Math.round(l.h * 2) / 2; hist[k] = (hist[k] || 0) + l.t.length; }
+  const bodyH = +Object.entries(hist).sort((a, b) => b[1] - a[1])[0]?.[0] || 10;
+
   const out = [];
   const needsOcr = [];
-  pages.forEach((ls, pi) => {
-    let L = ls.filter(l => !(clean && /^([0-9]{1,4}|[ivxlcdm]{1,7}|- ?[0-9]+ ?-)$/i.test(l.t)));
-    // cabecera/pie: arriba o abajo, repetida en muchas páginas y que no continúa en la línea siguiente
+  let enIndice = false;
+  pages.forEach(({ lines: ls, imgs, w: pw, hgt: ph }, pi) => {
+    let L = ls.filter(l => !(clean && /^([0-9]{1,4}|[ivxlcdm]{1,7}|- ?[0-9]+ ?-|p[aá]g(ina)?\.? ?\d+)$/i.test(l.t)));
+    // cabecera/pie repetido en muchas páginas
     L = L.filter((l, i) => !(clean && (i < 2 || i >= L.length - 2) && count[norm(l.t)] >= thr && l.t.length < 90 &&
       !(L[i + 1] && !/[.!?:;»”"]$/.test(l.t) && /^[a-záéíóúñ]/.test(L[i + 1].t))));
-    if (clean && L.length > 4) {
+
+    const chars0 = L.reduce((a, l) => a + l.t.length, 0);
+    const paginaFoto = imgs.some(r => (r.x1 - r.x0) * (r.y1 - r.y0) > pw * ph * 0.8);
+
+    if (clean) {
+      // índices: página con título "Índice" o con mayoría de líneas acabadas en número de página
+      const tieneTitulo = L.slice(0, 3).some(l => RE_TITULO_INDICE.test(l.t.trim()));
+      if (tieneTitulo || paginaEsIndice(L.map(l => l.t)) ||
+        (enIndice && L.length && L.filter(l => RE_LINEA_INDICE.test(l.t) || RE_FIN_NUMERO.test(l.t)).length / L.length > 0.4)) {
+        enIndice = true; out.push([]); return;
+      }
+      enIndice = false;
+      L = L.filter(l => !RE_LINEA_INDICE.test(l.t) || l.t.length > 140);
+
       // notas al pie: letra más pequeña en la parte baja de la página
-      const hs = L.map(l => l.h).sort((a, b) => a - b);
-      const body = hs[Math.floor(hs.length / 2)];
-      const minY = Math.min(...L.map(l => l.y));
-      L = L.filter(l => !(l.h < body * 0.82 && l.y < minY + (Math.max(...L.map(z => z.y)) - minY) * 0.3));
+      if (L.length > 4) {
+        const minY = Math.min(...L.map(l => l.y)), maxY = Math.max(...L.map(z => z.y));
+        L = L.filter(l => !(l.h < bodyH * 0.85 && l.y < minY + (maxY - minY) * 0.3));
+      }
+
+      // texto dentro de imágenes y pies de foto pegados a ellas
+      if (imgs.length && !paginaFoto) {
+        const solapa = (l, r) => Math.min(l.x1, r.x1) - Math.max(l.x, r.x0) > Math.min(l.x1 - l.x, r.x1 - r.x0) * 0.5;
+        const quitar = new Set();
+        const pareceePie = l => l.h < bodyH * 0.95 || RE_PIE_FOTO.test(l.t) || RE_CREDITO.test(l.t);
+        for (const r of imgs) {
+          L.forEach((l, i) => { if (l.y > r.y0 + 2 && l.y < r.y1 - 2 && solapa(l, r)) quitar.add(i); });   // texto dentro de la imagen
+          // línea más cercana por debajo y por encima de la imagen
+          let iDeb = -1, iEnc = -1;
+          L.forEach((l, i) => {
+            if (!solapa(l, r)) return;
+            if (l.y < r.y0 && l.y > r.y0 - Math.max(40, bodyH * 4) && (iDeb < 0 || l.y > L[iDeb].y)) iDeb = i;
+            if (l.y > r.y1 && l.y < r.y1 + Math.max(28, bodyH * 2.5) && (iEnc < 0 || l.y < L[iEnc].y)) iEnc = i;
+          });
+          for (const [i0, paso] of [[iDeb, 1], [iEnc, -1]]) {
+            if (i0 < 0 || !pareceePie(L[i0])) continue;
+            quitar.add(i0);
+            // el pie puede seguir en las líneas siguientes (mismo tamaño, muy juntas)
+            for (let j = i0 + paso, prev = L[i0], k = 0; j >= 0 && j < L.length && k < 4; j += paso, k++) {
+              const s2 = L[j];
+              if (Math.abs(prev.y - s2.y) > s2.h * 1.8 || Math.abs(s2.h - L[i0].h) > 0.6 || !solapa(s2, r)) break;
+              quitar.add(j); prev = s2;
+            }
+          }
+        }
+        L = L.filter((_, i) => !quitar.has(i));
+      }
     }
+
     const chars = L.reduce((a, l) => a + l.t.length, 0);
-    if (chars < 25) needsOcr.push(pi + 1);
-    // párrafos: salto vertical grande, sangría o línea corta anterior acabada en punto
+    if (chars0 < 25 && !paginaFoto) needsOcr.push(pi + 1);
+    else if (chars0 < 25 && paginaFoto && (imgs.length === 1)) needsOcr.push(pi + 1); // página escaneada
+
+    // párrafos y títulos
     const gaps = [];
     for (let i = 1; i < L.length; i++) gaps.push(Math.abs(L[i - 1].y - L[i].y));
     const g = gaps.length ? [...gaps].sort((a, b) => a - b)[Math.floor(gaps.length / 2)] : 0;
@@ -183,15 +311,29 @@ function cleanPdfPages(pages, clean) {
     const typical = lens.length ? lens[Math.floor(lens.length * 0.75)] : 60;
     const xs = L.map(l => l.x).sort((a, b) => a - b);
     const left = xs.length ? xs[Math.floor(xs.length * 0.2)] : 0;
-    const marked = L.map((l, i) => {
-      if (i === 0) return { t: l.t, para: true };
+    const esTitulo = (l, i) => {
+      const t = l.t.trim();
+      if (t.length > 110 || /[,;]$/.test(t)) return false;
+      if (l.h >= bodyH * 1.18) return true;
+      if (RE_TITULO_CAP.test(t) && t.length < 80 && !/[.,;:]$/.test(t)) return true;
+      if (esMayusculas(t) && t.length < 90) return true;
+      // línea corta, centrada y aislada
+      const prevGap = i > 0 ? Math.abs(L[i - 1].y - l.y) : 99, nextGap = i < L.length - 1 ? Math.abs(l.y - L[i + 1].y) : 99;
+      const centrada = Math.abs((l.x + l.x1) / 2 - pw / 2) < pw * 0.06 && (l.x - left) > 20;
+      return centrada && t.length < 70 && g && prevGap > g * 1.6 && nextGap > g * 1.6 && !/[.!?]$/.test(t);
+    };
+    let marked = L.map((l, i) => {
+      const title = esTitulo(l, i);
+      if (i === 0) return { t: l.t, para: true, title };
       const prev = L[i - 1];
       const gap = Math.abs(prev.y - l.y);
       const para = (g && gap > g * 1.45) || (l.x > left + 8 && /[.!?:»”"]$/.test(prev.t)) ||
         (prev.t.length < typical * 0.7 && /[.!?:»”"]$/.test(prev.t));
-      return { t: l.t, para };
+      return { t: l.t, para, title };
     });
-    out.push(joinLines(marked));
+    let paras = joinLines(marked);
+    if (clean) paras = paras.filter(p => !((RE_PIE_FOTO.test(p) || RE_CREDITO.test(p)) && p.length < 400));
+    out.push(paras);
   });
   return { pageParas: out, needsOcr };
 }
@@ -331,15 +473,15 @@ $('#pdfInput').onchange = async e => {
     } else {
       setImportStatus('Leyendo PDF…');
       const buf = await f.arrayBuffer();
-      const { pages } = await pdfToPages(buf.slice(0), (n, t) => setImportStatus(`Extrayendo texto: página ${n} de ${t}`));
-      const { pageParas, needsOcr } = cleanPdfPages(pages, $('#setClean').checked);
-      const book = { id: uid(), title, created: Date.now(), pageParas, needsOcr, hasPdf: true, posPage: 0, posK: 0 };
+      const { pageParas, needsOcr } = await procesarPdf(buf);
+      const book = { id: uid(), title, created: Date.now(), pageParas, needsOcr, hasPdf: true, posPage: 0, posK: 0, fonetica: {} };
       await DB.put('pdfs', new Blob([buf], { type: 'application/pdf' }), book.id);
       await saveBookMeta(book);
-      setImportStatus(needsOcr.length ? `Listo. ${needsOcr.length} páginas parecen escaneadas: ábrelo y pulsa "Reconocer texto".` : '');
-      setTimeout(() => setImportStatus(''), 6000);
       await refreshLibrary();
       await openBook(book.id, true);
+      await detectarExtranjeras(book.id, (m) => setImportStatus(m));
+      setImportStatus(needsOcr.length ? `Listo. ${needsOcr.length} páginas parecen escaneadas: ábrelo y pulsa "Reconocer texto".` : '');
+      setTimeout(() => setImportStatus(''), 6000);
     }
   } catch (err) { setImportStatus('Error al leer el archivo: ' + err.message); }
 };
@@ -350,8 +492,9 @@ async function createTextBook(title, raw) {
   const pageParas = []; let cur = []; let len = 0;
   for (const p of paras) { cur.push(p); len += p.length; if (len > 2500) { pageParas.push(cur); cur = []; len = 0; } }
   if (cur.length) pageParas.push(cur);
-  const book = { id: uid(), title, created: Date.now(), pageParas, needsOcr: [], hasPdf: false, posPage: 0, posK: 0 };
+  const book = { id: uid(), title, created: Date.now(), pageParas, needsOcr: [], hasPdf: false, posPage: 0, posK: 0, fonetica: {} };
   await saveBookMeta(book);
+  setTimeout(() => detectarExtranjeras(book.id, (m) => setImportStatus(m)).then(() => setTimeout(() => setImportStatus(''), 4000)), 300);
   await refreshLibrary();
   await openBook(book.id, true);
 }
@@ -370,6 +513,93 @@ async function saveBookMeta(book) {
   const { S } = buildSentences(book);
   book.total = S.length;
   await DB.put('books', book);
+}
+
+
+/* ------------------------------------------------------------ Procesado del PDF y palabras extranjeras */
+async function procesarPdf(buf) {
+  const { pages } = await pdfToPages(buf.slice(0), (n, t) => setImportStatus(`Analizando página ${n} de ${t}…`));
+  return cleanPdfPages(pages, $('#setClean').checked);
+}
+
+async function relimpiarPdf() {
+  const b = state.book;
+  const pdf = await DB.get('pdfs', b.id);
+  if (!pdf) return alert('No está guardado el PDF original de este libro.');
+  if (!confirm('Se volverá a extraer el texto del PDF con la limpieza nueva (quita índices, fotos y pies de foto, y pone punto a los títulos). Se perderá el texto reconocido por OCR, si lo hiciste. ¿Seguir?')) return;
+  showTab('library');
+  try {
+    const { pageParas, needsOcr } = await procesarPdf(await pdf.arrayBuffer());
+    b.pageParas = pageParas; b.needsOcr = needsOcr;
+    await saveBookMeta(b);
+    await refreshLibrary();
+    await openBook(b.id, true);
+    setImportStatus('');
+    if (!Object.keys(b.fonetica || {}).length) await detectarExtranjeras(b.id, m => setImportStatus(m));
+    setImportStatus('');
+  } catch (e) { setImportStatus('Error: ' + e.message); }
+}
+
+/* Pide al servidor (Gemini) la lista de palabras extranjeras y su pronunciación en fonética española */
+async function detectarExtranjeras(bookId, status, forzar) {
+  if (!CONFIG.fonetica) return;
+  const b = await DB.get('books', bookId);
+  if (!b) return;
+  const parrafos = b.pageParas.flat();
+  const lotes = []; let cur = '';
+  for (const p of parrafos) {
+    if (cur.length + p.length > 9000 && cur) { lotes.push(cur); cur = ''; }
+    cur += p + '\n';
+  }
+  if (cur) lotes.push(cur);
+  const mapa = forzar ? {} : { ...(b.fonetica || {}) };
+  let fallos = 0;
+  for (let i = 0; i < lotes.length; i++) {
+    status && status(`Buscando palabras en otros idiomas: ${i + 1} de ${lotes.length}…`);
+    try {
+      const r = await (await api('/api/fonetica', { method: 'POST', json: { texto: lotes[i] } })).json();
+      for (const [k, v] of Object.entries(r.mapa || {})) if (k && v && k !== v && !(k in mapa)) mapa[k] = v;
+    } catch (e) {
+      if (++fallos >= 3) { status && status('No se pudieron revisar las palabras extranjeras: ' + e.message); break; }
+    }
+  }
+  const b2 = await DB.get('books', bookId);
+  b2.fonetica = mapa;
+  await DB.put('books', b2);
+  if (state.book?.id === bookId) state.book.fonetica = mapa;
+  status && status(`Listo: ${Object.keys(mapa).length} palabras extranjeras pasadas a fonético.`);
+}
+
+function editorFonetica() {
+  const b = state.book;
+  const lineas = Object.entries(b.fonetica || {}).sort((x, y) => x[0].localeCompare(y[0], 'es')).map(([k, v]) => `${k} = ${v}`).join('\n');
+  openSheet(`<h2>Palabras extranjeras</h2>
+    <div class="hint">Cada línea: <b>como está escrito = como se lee</b>. Ejemplo: <i>Shakespeare = Chéikspir</i>. Puedes corregir, borrar o añadir líneas.</div>
+    <textarea id="fonTxt" style="min-height:280px;font-family:ui-monospace,monospace;font-size:13px">${esc(lineas)}</textarea>
+    <div class="actions-row">
+      ${CONFIG.fonetica ? '<button id="fonIA" class="btn">Volver a detectar con IA</button>' : ''}
+      <button id="fonOk" class="btn primary" style="flex:1">Guardar</button>
+    </div>
+    ${CONFIG.fonetica ? '' : '<p class="muted small">Para que la app las detecte sola, añade GEMINI_API_KEY en Render (ver Ajustes).</p>'}
+    <p id="fonMsg" class="small"></p>`, el => {
+    $('#fonOk', el).onclick = async () => {
+      const mapa = {};
+      for (const l of $('#fonTxt', el).value.split('\n')) {
+        const i = l.indexOf('='); if (i < 1) continue;
+        const k = l.slice(0, i).trim(), v = l.slice(i + 1).trim();
+        if (k && v) mapa[k] = v;
+      }
+      b.fonetica = mapa; await DB.put('books', b);
+      if (state.playing) playFrom(state.cur);
+      closeSheet();
+    };
+    const ia = $('#fonIA', el);
+    if (ia) ia.onclick = async () => {
+      ia.disabled = true;
+      await detectarExtranjeras(b.id, m => $('#fonMsg', el).textContent = m, true);
+      closeSheet(); editorFonetica();
+    };
+  });
 }
 
 /* ------------------------------------------------------------ Lector */
@@ -529,7 +759,9 @@ function ttsPayload(v, text) {
   return p;
 }
 function prepText(t) {
-  return t.replace(/\[\d+\]|\(\d+\)/g, '').replace(/([a-záéíóú])\d{1,3}(?=[\s,.;:])/g, '$1').replace(/\s+/g, ' ').trim();
+  // texto escrito → texto para leer (números, ordinales, abreviaturas, palabras extranjeras…)
+  try { return Normaliza.normalizar(t, state.book?.fonetica || null); }
+  catch (e) { return t.replace(/\s+/g, ' ').trim(); }
 }
 async function synth(v, text) {
   const key = await sha((await voiceSig(v)) + '|' + text);
@@ -658,6 +890,8 @@ $('#rMenuBtn').onclick = () => {
     <button class="menu-item" data-a="goto">Ir a página…</button>
     <button class="menu-item" data-a="export">Exportar a MP3…</button>
     <button class="menu-item" data-a="txt">Descargar texto limpio (.txt) para Kaggle</button>
+    <button class="menu-item" data-a="fon">Palabras extranjeras (${Object.keys(state.book.fonetica || {}).length})…</button>
+    ${state.book.hasPdf ? '<button class="menu-item" data-a="relimpiar">Volver a limpiar el PDF (índices, fotos, títulos)</button>' : ''}
     ${state.book.hasPdf ? '<button class="menu-item" data-a="ocr">Reconocer texto (OCR) de todas las páginas</button>' : ''}
     <div class="field" style="margin-top:12px"><label>Tamaño de letra <span class="val" id="fsv">${fs}</span></label>
       <input id="fs" type="range" min="14" max="26" value="${fs}"></div>
@@ -668,7 +902,9 @@ $('#rMenuBtn').onclick = () => {
     };
     $('[data-a=export]', el).onclick = exportDialog;
     $('[data-a=txt]', el).onclick = () => {
-      const txt = state.book.pageParas.map(ps => ps.join('\n\n')).filter(Boolean).join('\n\n');
+      // texto ya preparado para leer: números en letra, abreviaturas, palabras extranjeras en fonético
+      const txt = state.book.pageParas.map(ps => ps.map(p => Normaliza.normalizar(p, state.book.fonetica || null)).join('\n\n'))
+        .filter(Boolean).join('\n\n');
       const name = state.book.title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim() || 'libro';
       const blob = new Blob([txt], { type: 'text/plain;charset=utf-8' });
       const file = new File([blob], name + '.txt', { type: 'text/plain' });
@@ -677,6 +913,8 @@ $('#rMenuBtn').onclick = () => {
       closeSheet();
     };
     const o = $('[data-a=ocr]', el); if (o) o.onclick = () => { closeSheet(); startOcr(true); };
+    $('[data-a=fon]', el).onclick = () => editorFonetica();
+    const rl = $('[data-a=relimpiar]', el); if (rl) rl.onclick = () => { closeSheet(); relimpiarPdf(); };
     $('#fs', el).oninput = e => { $('#fsv').textContent = e.target.value; $('#rText').style.fontSize = e.target.value + 'px'; localStorage.setItem('lv_fs', e.target.value); };
     $('[data-a=delete]', el).onclick = () => { closeSheet(); bookMenu(state.book.id); };
   });
@@ -967,6 +1205,9 @@ async function renderSettings() {
   $('#cloneStatus').innerHTML = CONFIG.cloning
     ? '<span style="color:var(--ok)">● Activada</span> con Replicate (Chatterbox multilingüe).'
     : '<span style="color:var(--err)">● Sin configurar.</span> Añade REPLICATE_API_TOKEN en Render → Environment.';
+  $('#fonStatus').innerHTML = CONFIG.fonetica
+    ? '<span style="color:var(--ok)">● Activado</span> con Gemini (gratis).'
+    : '<span style="color:var(--err)">● Sin configurar.</span> Crea una clave gratis en aistudio.google.com y añádela en Render → Environment como GEMINI_API_KEY.';
   if (navigator.storage?.estimate) {
     const e = await navigator.storage.estimate();
     $('#storageInfo').textContent = `Usado en este móvil: ${(e.usage / 1048576).toFixed(1)} MB (libros, voces y audio ya generado).`;
